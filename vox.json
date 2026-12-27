@@ -1,0 +1,19 @@
+[
+  { 
+    "id": "vox-001", 
+    "name": "Lux", 
+    "url": "https://www.youtube.com/watch?v=cW7BQN8lPOk",
+    "no-yt": false,
+    "start": 20,
+    "img": "lux.jpg"
+  },
+  { 
+    "id": "vox-002", 
+    "name": "Vex", 
+    "url": "https://www.youtube.com/watch?v=NypWQiHE4CY",
+    "no-yt": false,
+    "img": "vex.jpg",
+    "actor": "Nom du doubleur",
+    "artist": "Nom de l'artiste"
+  }
+]

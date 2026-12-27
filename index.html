@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guess League</title>
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;800&family=Barlow:wght@400;600&display=swap" rel="stylesheet">
+<style>
+body{font-family:Barlow,sans-serif;color:#f0e6d2;min-height:100vh;background:radial-gradient(ellipse at 50% -10%,#0a3a4a 0,#06182a 45%,#010a13 80%)}
+h1,h2,.t{font-family:Cinzel,serif}
+.panel{background:rgba(1,10,19,.85);border:1px solid #785a28;box-shadow:inset 0 0 0 3px #010a13,inset 0 0 0 4px #463714}
+.btn{font-family:Cinzel,serif;font-weight:800;padding:.7rem 1.6rem;border:2px solid #c8aa6e;background:#1e2328;clip-path:polygon(12px 0,calc(100% - 12px) 0,100% 50%,calc(100% - 12px) 100%,12px 100%,0 50%);transition:.15s}
+.btn:hover:not(:disabled){background:#463714;color:#fff}
+.btn:disabled{opacity:.4}
+.btn:focus-visible,input:focus-visible,.mode:focus-visible{outline:2px solid #0ac8b9;outline-offset:2px}
+.field{background:#010a13;border:1px solid #785a28;padding:.6rem .8rem;width:100%}
+.mode.on{border-color:#0ac8b9;background:#0a323c}
+.ring{border-radius:50%;padding:6px;width:13rem;height:13rem}
+</style>
+</head>
+<body>
+<header class="flex items-center gap-4 border-b border-[#463714] bg-[#010a13]/90 px-6 py-3">
+  <img src="img/logo.png" alt="Guess League" class="h-12">
+  <span class="t text-xl text-[#c8aa6e]">Guess League</span>
+  <button id="quit" class="ml-auto hidden text-[#a09b8c] hover:text-white">Quitter la partie</button>
+</header>
+
+<main class="mx-auto max-w-4xl p-4 md:p-8">
+  <section id="home">
+    <h1 class="mb-4 text-3xl">Choisis ton mode de jeu</h1>
+    <div id="modes" class="grid gap-3 sm:grid-cols-2"></div>
+    <div class="panel mt-6 grid gap-5 p-6">
+      <label>Nombre de manches <input id="rounds" type="number" min="1" value="10" class="field mt-1"></label>
+      <label class="flex items-center gap-3"><input id="hints" type="checkbox" checked class="h-5 w-5 accent-[#0ac8b9]"> Révélation progressive des lettres</label>
+      <label>Nombre de joueurs <select id="count" class="field mt-1"></select></label>
+      <div id="names" class="grid gap-2 sm:grid-cols-2"></div>
+      <p id="error" class="text-red-400" role="alert"></p>
+      <button id="start" class="btn justify-self-center text-xl">Lancer la partie</button>
+    </div>
+  </section>
+
+  <section id="game" class="hidden text-center">
+    <p id="progress" class="t text-[#c8aa6e]"></p>
+    <div id="ring" class="ring mx-auto my-4">
+      <div class="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-[#010a13]">
+        <span id="mark" class="t text-6xl text-[#c8aa6e]">?</span>
+        <img id="portrait" class="hidden h-full w-full object-cover" alt="">
+      </div>
+    </div>
+    <h2 id="answer" class="min-h-[3rem] whitespace-pre-wrap break-words text-3xl tracking-widest"></h2>
+    <p id="credits" class="min-h-[1.5rem] text-[#a09b8c]"></p>
+    <p id="status" class="my-2 min-h-[1.5rem] text-[#0ac8b9]" aria-live="polite"></p>
+
+    <form id="solo" class="mx-auto flex max-w-lg gap-2">
+      <input id="guess" class="field" placeholder="Quel champion parle ?" autocomplete="off">
+      <button class="btn">Valider</button>
+    </form>
+    <div id="buzzers" class="flex flex-wrap justify-center gap-3"></div>
+    <div class="mt-6 flex justify-center gap-3">
+      <button id="replay" class="btn">Réécouter</button>
+      <button id="next" class="btn">Révéler</button>
+    </div>
+    <ul id="scores" class="mt-6 flex flex-wrap justify-center gap-3"></ul>
+  </section>
+
+  <section id="end" class="panel hidden p-8 text-center">
+    <h2 class="mb-4 text-4xl text-[#c8aa6e]">Partie terminée</h2>
+    <ol id="ranking" class="mb-6 text-xl"></ol>
+    <button id="again" class="btn">Retour à l'accueil</button>
+  </section>
+</main>
+
+<div id="modal" class="fixed inset-0 hidden items-center justify-center bg-black/75 p-4">
+  <form id="buzzForm" class="panel w-full max-w-md p-6 text-center">
+    <h2 id="who" class="mb-4 text-2xl"></h2>
+    <input id="buzzGuess" class="field mb-4" autocomplete="off">
+    <button class="btn">Valider</button>
+    <p class="mt-3 text-sm text-[#a09b8c]">Échap pour annuler</p>
+  </form>
+</div>
+<div style="position:fixed;left:-9999px;top:0"><div id="yt"></div></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const DURATION = 30, PAUSE_AFTER = 6; // secondes
+const sfx = f => new Audio('audio/' + f).play().catch(() => {});
+const norm = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]/g,'');
+const el = (tag, text, cls='') => Object.assign(document.createElement(tag), {textContent:text, className:cls});
+
+let data = [], deck = [], players = [], round = 0, cur, phase = 'idle', elapsed = 0, shown = new Set(), order = [], buzzer = null;
+
+// --- Accueil ---
+['Deviner le champion avec sa voix','Deviner le champion à partir d’un sort','Deviner un skin à partir de l’image floutée','Deviner un champion à partir d’une image floutée de son skin de base','Deviner un champion à partir de son thème']
+.forEach((label, i) => {
+  const b = el('button', label + (i ? ' (bientôt)' : ''), 'mode panel p-4 text-left ' + (i ? 'opacity-50' : 'on'));
+  b.disabled = i > 0;
+  $('modes').append(b);
+});
+for (let i = 0; i <= 8; i++) $('count').add(new Option(i ? i + (i > 1 ? ' joueurs' : ' joueur') : 'Sans joueur', i));
+$('count').value = 1;
+function drawNames() {
+  const old = [...$('names').children].map(i => i.value);
+  $('names').replaceChildren(...Array.from({length:+$('count').value}, (_, i) =>
+    Object.assign(el('input','','field'), {value:old[i] || '', placeholder:'Joueur ' + (i+1), maxLength:20})));
+}
+$('count').onchange = drawNames; drawNames();
+
+fetch('vox.json').then(r => { if (!r.ok) throw 0; return r.json(); })
+  .then(j => data = j)
+  .catch(() => $('error').textContent = 'Impossible de lire vox.json. Lance le site avec un serveur local (python -m http.server).');
+
+// --- Audio ---
+const local = new Audio(); local.loop = true;
+local.onerror = () => $('status').textContent = 'Fichier audio introuvable.';
+let yt, ytReady = false;
+window.onYouTubeIframeAPIReady = () => yt = new YT.Player('yt', {width:200, height:200, playerVars:{playsinline:1},
+  events:{
+    onReady: () => { ytReady = true; if (phase === 'play' && !cur['no-yt']) load(); },
+    onStateChange: e => {
+      if (e.data === 1 && (phase === 'answer' || cur['no-yt'])) yt.pauseVideo();
+      if (e.data === 0 && phase === 'play') { yt.seekTo(0); yt.playVideo(); }
+    },
+    onError: () => $('status').textContent = 'Vidéo YouTube illisible.'
+  }});
+document.head.append(Object.assign(document.createElement('script'), {src:'https://www.youtube.com/iframe_api'}));
+
+function stopAudio() { local.pause(); if (ytReady) yt.stopVideo(); }
+function pauseAudio() { local.pause(); if (ytReady) yt.pauseVideo(); }
+function resumeAudio() { if (cur['no-yt']) local.play().catch(()=>{}); else if (ytReady) yt.playVideo(); }
+function load() {
+  stopAudio();
+  if (cur['no-yt']) { local.src = 'audio/voices/' + cur.url; resumeAudio(); }
+  else if (ytReady) {
+    const m = cur.url.match(/(?:v=|youtu\.be\/|shorts\/|embed\/)([\w-]{11})/);
+    if (m) yt.loadVideoById(m[1]); else $('status').textContent = 'Lien YouTube invalide.';
+  }
+}
+
+// --- Partie ---
+const show = id => ['home','game','end'].forEach(s => $(s).classList.toggle('hidden', s !== id));
+const shuffle = a => { for (let i = a.length-1; i > 0; i--) { const j = Math.random()*(i+1)|0; [a[i],a[j]] = [a[j],a[i]]; } return a; };
+
+$('start').onclick = () => {
+  if (!data.length) return;
+  players = [...$('names').children].map((i, n) => ({name:i.value.trim() || 'Joueur ' + (n+1), score:0}));
+  deck = shuffle([...data]).slice(0, Math.max(1, Math.floor(+$('rounds').value) || 1));
+  round = 0;
+  show('game'); $('quit').classList.remove('hidden');
+  $('solo').style.display = players.length === 1 ? 'flex' : 'none';
+  $('buzzers').replaceChildren(...(players.length > 1 ? players.map((p, i) =>
+    Object.assign(el('button', p.name, 'btn'), {onclick:() => buzz(i)})) : []));
+  drawScores(); newRound();
+};
+function drawScores() {
+  $('scores').replaceChildren(...players.map(p => el('li', p.name + ' : ' + p.score, 'panel px-4 py-2')));
+}
+function drawMask() {
+  let n = 0;
+  $('answer').textContent = !$('hints').checked ? '' :
+    [...cur.name].map(c => c === ' ' ? '   ' : !norm(c) ? c : shown.has(n++) ? c : '_').join(' ');
+}
+function setLocked(v) {
+  $('guess').disabled = v;
+  [...$('buzzers').children, $('solo').querySelector('button')].forEach(b => b.disabled = v);
+}
+function newRound() {
+  if (round >= deck.length) return finish();
+  cur = deck[round++]; phase = 'play'; elapsed = 0; shown = new Set();
+  order = shuffle([...Array([...cur.name].filter(c => norm(c)).length).keys()]);
+  $('progress').textContent = `Manche ${round} sur ${deck.length}`;
+  $('portrait').classList.add('hidden'); $('mark').classList.remove('hidden');
+  $('credits').textContent = $('status').textContent = $('guess').value = '';
+  $('next').textContent = 'Révéler';
+  setLocked(false); drawMask(); load();
+  if (players.length === 1) $('guess').focus();
+}
+function reveal(message) {
+  phase = 'reveal'; elapsed = 0; stopAudio(); setLocked(true);
+  $('answer').textContent = cur.name;
+  $('credits').textContent = `Voix : ${cur.actor} | Image : ${cur.artist}`;
+  $('portrait').src = 'img/champions/' + cur.img;
+  $('portrait').classList.remove('hidden'); $('mark').classList.add('hidden');
+  $('status').textContent = message || 'Voici la réponse.';
+  $('next').textContent = 'Suivant';
+}
+function check(text, player) {
+  if (norm(text) === norm(cur.name)) {
+    player.score++; drawScores(); sfx('correct.mp3');
+    reveal('Bonne réponse, ' + player.name + ' !'); return;
+  }
+  sfx('incorrect.wav');
+  $('status').textContent = 'Mauvaise réponse.';
+}
+function buzz(i) {
+  if (phase !== 'play') return;
+  phase = 'answer'; buzzer = players[i]; pauseAudio(); sfx('player_answer.mp3');
+  $('who').textContent = buzzer.name + ', ta réponse ?';
+  $('buzzGuess').value = '';
+  $('modal').classList.replace('hidden','flex'); $('buzzGuess').focus();
+}
+function closeModal() { $('modal').classList.replace('flex','hidden'); }
+function resume() { phase = 'play'; resumeAudio(); }
+
+$('buzzForm').onsubmit = e => {
+  e.preventDefault();
+  const text = $('buzzGuess').value;
+  if (!text.trim()) return;
+  closeModal(); check(text, buzzer);
+  if (phase === 'answer') resume();
+};
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && phase === 'answer') { closeModal(); resume(); }
+});
+$('solo').onsubmit = e => {
+  e.preventDefault();
+  if (phase === 'play' && $('guess').value.trim()) { check($('guess').value, players[0]); $('guess').select(); }
+};
+$('replay').onclick = () => {
+  if (cur['no-yt']) local.currentTime = 0; else if (ytReady) yt.seekTo(0);
+  resumeAudio();
+};
+$('next').onclick = () => phase === 'play' ? reveal() : newRound();
+
+setInterval(() => {
+  if (phase !== 'play' && phase !== 'reveal') return;
+  elapsed += .25;
+  const max = phase === 'play' ? DURATION : PAUSE_AFTER;
+  $('ring').style.background = `conic-gradient(${phase === 'play' ? '#0ac8b9' : '#c8aa6e'} ${elapsed/max*360}deg,#463714 0)`;
+  if (phase === 'play' && $('hints').checked) {
+    // au plus 70 % des lettres sont dévoilées
+    const n = Math.floor(elapsed / DURATION * order.length * .7);
+    if (n > shown.size) { order.slice(0, n).forEach(i => shown.add(i)); drawMask(); }
+  }
+  if (elapsed >= max) phase === 'play' ? reveal('Temps écoulé !') : newRound();
+}, 250);
+
+function quit() { phase = 'idle'; stopAudio(); closeModal(); $('quit').classList.add('hidden'); show('home'); }
+function finish() {
+  quit(); show('end');
+  $('ranking').replaceChildren(...(players.length
+    ? [...players].sort((a,b) => b.score - a.score).map(p => el('li', `${p.name} : ${p.score} point(s)`))
+    : [el('li', 'Toutes les manches ont été jouées.')]));
+}
+$('quit').onclick = quit;
+$('again').onclick = () => show('home');
+</script>
+</body>
+</html>
