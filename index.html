@@ -10,8 +10,10 @@
 body{font-family:Barlow,sans-serif;color:#f0e6d2;min-height:100vh;background:radial-gradient(ellipse at 50% -10%,#0a3a4a 0,#06182a 45%,#010a13 80%)}
 h1,h2,.t{font-family:Cinzel,serif}
 .panel{background:rgba(1,10,19,.85);border:1px solid #785a28;box-shadow:inset 0 0 0 3px #010a13,inset 0 0 0 4px #463714}
-.btn{font-family:Cinzel,serif;font-weight:800;padding:.7rem 1.6rem;border:2px solid #c8aa6e;background:#1e2328;clip-path:polygon(12px 0,calc(100% - 12px) 0,100% 50%,calc(100% - 12px) 100%,12px 100%,0 50%);transition:.15s}
-.btn:hover:not(:disabled){background:#463714;color:#fff}
+.btn{font-family:Cinzel,serif;font-weight:800;padding:.8rem 1.8rem;position:relative;isolation:isolate;background:#c8aa6e;clip-path:polygon(14px 0,calc(100% - 14px) 0,100% 50%,calc(100% - 14px) 100%,14px 100%,0 50%)}
+.btn::before{content:"";position:absolute;inset:2px;z-index:-1;background:#1e2328;clip-path:inherit;transition:background .15s}
+.btn:hover:not(:disabled)::before{background:#463714}
+.btn.rect,.btn.rect::before{clip-path:none}
 .btn:disabled{opacity:.4}
 .btn:focus-visible,input:focus-visible,.mode:focus-visible{outline:2px solid #0ac8b9;outline-offset:2px}
 .field{background:#010a13;border:1px solid #785a28;padding:.6rem .8rem;width:100%}
@@ -21,8 +23,8 @@ h1,h2,.t{font-family:Cinzel,serif}
 </head>
 <body>
 <header class="flex items-center gap-4 border-b border-[#463714] bg-[#010a13]/90 px-6 py-3">
-  <img src="img/logo.png" alt="Guess League" class="h-12">
-  <span class="t text-xl text-[#c8aa6e]">Guess League</span>
+  <img src="img/logo.png" alt="Guess League" class="h-12" onerror="this.remove();document.getElementById('brand').classList.remove('hidden')">
+  <span id="brand" class="hidden t text-xl text-[#c8aa6e]">Guess League</span>
   <button id="quit" class="ml-auto hidden text-[#a09b8c] hover:text-white">Quitter la partie</button>
 </header>
 
@@ -58,8 +60,8 @@ h1,h2,.t{font-family:Cinzel,serif}
     </form>
     <div id="buzzers" class="flex flex-wrap justify-center gap-3"></div>
     <div class="mt-6 flex justify-center gap-3">
-      <button id="replay" class="btn">Réécouter</button>
-      <button id="next" class="btn">Révéler</button>
+      <button id="replay" class="btn rect">Réécouter</button>
+      <button id="next" class="btn rect">Révéler</button>
     </div>
     <ul id="scores" class="mt-6 flex flex-wrap justify-center gap-3"></ul>
   </section>
@@ -83,12 +85,23 @@ h1,h2,.t{font-family:Cinzel,serif}
 
 <script>
 const $ = id => document.getElementById(id);
-const DURATION = 30, PAUSE_AFTER = 6; // secondes
+const DURATION = 30, AFTER_CLIP = 10, PAUSE_AFTER = 6; // secondes
 const sfx = f => new Audio('audio/' + f).play().catch(() => {});
 const norm = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]/g,'');
 const el = (tag, text, cls='') => Object.assign(document.createElement(tag), {textContent:text, className:cls});
 
 let data = [], deck = [], players = [], round = 0, cur, phase = 'idle', elapsed = 0, shown = new Set(), order = [], buzzer = null;
+
+// --- Sons des boutons ---
+const button = e => e.target.closest('button:not(:disabled)');
+document.addEventListener('click', e => {
+  const b = button(e);
+  if (b && !b.closest('form')) sfx('button_click.mp3'); // les « Valider » sont dans les formulaires
+}, true);
+document.addEventListener('mouseover', e => {
+  const b = button(e);
+  if (b && !b.contains(e.relatedTarget)) sfx('button_hover.mp3');
+});
 
 // --- Accueil ---
 ['Deviner le champion avec sa voix','Deviner le champion à partir d’un sort','Deviner un skin à partir de l’image floutée','Deviner un champion à partir d’une image floutée de son skin de base','Deviner un champion à partir de son thème']
@@ -111,7 +124,8 @@ fetch('vox.json').then(r => { if (!r.ok) throw 0; return r.json(); })
   .catch(() => $('error').textContent = 'Impossible de lire vox.json. Lance le site avec un serveur local (python -m http.server).');
 
 // --- Audio ---
-const local = new Audio(); local.loop = true;
+const local = new Audio(); local.onended = () => clipEnded();
+function clipEnded() { if (phase === 'play') elapsed = Math.max(elapsed, DURATION - AFTER_CLIP); }
 local.onerror = () => $('status').textContent = 'Fichier audio introuvable.';
 let yt, ytReady = false;
 window.onYouTubeIframeAPIReady = () => yt = new YT.Player('yt', {width:200, height:200, playerVars:{playsinline:1},
@@ -119,7 +133,7 @@ window.onYouTubeIframeAPIReady = () => yt = new YT.Player('yt', {width:200, heig
     onReady: () => { ytReady = true; if (phase === 'play' && !cur['no-yt']) load(); },
     onStateChange: e => {
       if (e.data === 1 && (phase === 'answer' || cur['no-yt'])) yt.pauseVideo();
-      if (e.data === 0 && phase === 'play') { yt.seekTo(0); yt.playVideo(); }
+      if (e.data === 0) clipEnded();
     },
     onError: () => $('status').textContent = 'Vidéo YouTube illisible.'
   }});
@@ -127,7 +141,8 @@ document.head.append(Object.assign(document.createElement('script'), {src:'https
 
 function stopAudio() { local.pause(); if (ytReady) yt.stopVideo(); }
 function pauseAudio() { local.pause(); if (ytReady) yt.pauseVideo(); }
-function resumeAudio() { if (cur['no-yt']) local.play().catch(()=>{}); else if (ytReady) yt.playVideo(); }
+function resumeAudio() { if (cur['no-yt']) { if (!local.ended) local.play().catch(()=>{}); }
+  else if (ytReady && yt.getPlayerState() !== 0) yt.playVideo(); }
 function load() {
   stopAudio();
   if (cur['no-yt']) { local.src = 'audio/voices/' + cur.url; resumeAudio(); }
@@ -217,8 +232,8 @@ $('solo').onsubmit = e => {
   if (phase === 'play' && $('guess').value.trim()) { check($('guess').value, players[0]); $('guess').select(); }
 };
 $('replay').onclick = () => {
-  if (cur['no-yt']) local.currentTime = 0; else if (ytReady) yt.seekTo(0);
-  resumeAudio();
+  if (cur['no-yt']) { local.currentTime = 0; local.play().catch(()=>{}); }
+  else if (ytReady) { yt.seekTo(0); yt.playVideo(); }
 };
 $('next').onclick = () => phase === 'play' ? reveal() : newRound();
 
@@ -232,6 +247,7 @@ setInterval(() => {
     const n = Math.floor(elapsed / DURATION * order.length * .7);
     if (n > shown.size) { order.slice(0, n).forEach(i => shown.add(i)); drawMask(); }
   }
+  if (phase === 'play') $('credits').textContent = max - elapsed <= AFTER_CLIP ? `Réponse dans ${Math.ceil(max - elapsed)} s` : '';
   if (elapsed >= max) phase === 'play' ? reveal('Temps écoulé !') : newRound();
 }, 250);
 
