@@ -85,7 +85,7 @@ h1,h2,.t{font-family:Cinzel,serif}
 
 <script>
 const $ = id => document.getElementById(id);
-const DURATION = 30, AFTER_CLIP = 10, PAUSE_AFTER = 6; // secondes
+const DURATION = 30, SHORT_CLIP = 10, PAUSE_AFTER = 6; // secondes
 const sfx = f => new Audio('audio/' + f).play().catch(() => {});
 const norm = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]/g,'');
 const el = (tag, text, cls='') => Object.assign(document.createElement(tag), {textContent:text, className:cls});
@@ -124,16 +124,13 @@ fetch('vox.json').then(r => { if (!r.ok) throw 0; return r.json(); })
   .catch(() => $('error').textContent = 'Impossible de lire vox.json. Lance le site avec un serveur local (python -m http.server).');
 
 // --- Audio ---
-const local = new Audio(); local.onended = () => clipEnded();
-function clipEnded() { if (phase === 'play') elapsed = Math.max(elapsed, DURATION - AFTER_CLIP); }
-local.onerror = () => $('status').textContent = 'Fichier audio introuvable.';
+const local = new Audio(); let clip = {start:0, id:'', ready:false}, waiting = 0;
 let yt, ytReady = false;
 window.onYouTubeIframeAPIReady = () => yt = new YT.Player('yt', {width:200, height:200, playerVars:{playsinline:1},
   events:{
     onReady: () => { ytReady = true; if (phase === 'play' && !cur['no-yt']) load(); },
     onStateChange: e => {
       if (e.data === 1 && (phase === 'answer' || cur['no-yt'])) yt.pauseVideo();
-      if (e.data === 0) clipEnded();
     },
     onError: () => $('status').textContent = 'Vidéo YouTube illisible.'
   }});
@@ -144,12 +141,42 @@ function pauseAudio() { local.pause(); if (ytReady) yt.pauseVideo(); }
 function resumeAudio() { if (cur['no-yt']) { if (!local.ended) local.play().catch(()=>{}); }
   else if (ytReady && yt.getPlayerState() !== 0) yt.playVideo(); }
 function load() {
-  stopAudio();
-  if (cur['no-yt']) { local.src = 'audio/voices/' + cur.url; resumeAudio(); }
-  else if (ytReady) {
+  stopAudio(); local.removeAttribute('src');
+  clip = {start:Math.max(0, Number(cur.start) || 0), id:'', ready:false};
+  if (cur['no-yt']) {
+    // chargé en blob : permet de se placer dans le fichier même avec python -m http.server
+    const c = cur;
+    fetch('audio/voices/' + c.url).then(r => { if (!r.ok) throw 0; return r.blob(); }).then(blob => {
+      if (cur !== c) return;
+      URL.revokeObjectURL(clip.url);
+      clip.url = local.src = URL.createObjectURL(blob);
+      local.onloadedmetadata = () => { local.currentTime = clip.start; clip.ready = true; if (phase === 'play') resumeAudio(); };
+    }).catch(() => $('status').textContent = 'Fichier audio introuvable.');
+  } else if (ytReady) {
     const m = cur.url.match(/(?:v=|youtu\.be\/|shorts\/|embed\/)([\w-]{11})/);
-    if (m) yt.loadVideoById(m[1]); else $('status').textContent = 'Lien YouTube invalide.';
+    if (m) { clip.id = m[1]; yt.loadVideoById({videoId:clip.id, startSeconds:clip.start}); }
+    else $('status').textContent = 'Lien YouTube invalide.';
   }
+}
+// position actuelle de l'extrait, ou null tant qu'il n'est pas chargé
+function media() {
+  let pos, total, ended;
+  if (cur['no-yt']) {
+    if (!clip.ready) return null;
+    ({currentTime:pos, duration:total, ended} = local);
+  } else {
+    if (!ytReady || !yt.getVideoData || yt.getVideoData().video_id !== clip.id) return null;
+    const state = yt.getPlayerState();
+    if (state !== 1 && state !== 0) return null;
+    pos = yt.getCurrentTime(); total = yt.getDuration(); ended = state === 0;
+    if (!total) return null;
+  }
+  const end = Number(cur.end) > 0 ? Math.min(Number(cur.end), total) : total;
+  return {pos, length:end - clip.start, over:ended || pos >= end};
+}
+function restartClip() {
+  if (cur['no-yt']) { local.currentTime = clip.start; local.play().catch(()=>{}); }
+  else if (ytReady) { yt.seekTo(clip.start, true); yt.playVideo(); }
 }
 
 // --- Partie ---
@@ -181,7 +208,7 @@ function setLocked(v) {
 }
 function newRound() {
   if (round >= deck.length) return finish();
-  cur = deck[round++]; phase = 'play'; elapsed = 0; shown = new Set();
+  cur = deck[round++]; phase = 'play'; elapsed = 0; waiting = 0; shown = new Set();
   order = shuffle([...Array([...cur.name].filter(c => norm(c)).length).keys()]);
   $('progress').textContent = `Manche ${round} sur ${deck.length}`;
   $('portrait').classList.add('hidden'); $('mark').classList.remove('hidden');
@@ -191,7 +218,7 @@ function newRound() {
   if (players.length === 1) $('guess').focus();
 }
 function reveal(message) {
-  phase = 'reveal'; elapsed = 0; stopAudio(); setLocked(true);
+  phase = 'reveal'; elapsed = 0; pauseAudio(); setLocked(true);
   $('answer').textContent = cur.name;
   $('credits').textContent = `Voix : ${cur.actor} | Image : ${cur.artist}`;
   $('portrait').src = 'img/champions/' + cur.img;
@@ -231,25 +258,39 @@ $('solo').onsubmit = e => {
   e.preventDefault();
   if (phase === 'play' && $('guess').value.trim()) { check($('guess').value, players[0]); $('guess').select(); }
 };
-$('replay').onclick = () => {
-  if (cur['no-yt']) { local.currentTime = 0; local.play().catch(()=>{}); }
-  else if (ytReady) { yt.seekTo(0); yt.playVideo(); }
-};
+$('replay').onclick = restartClip;
 $('next').onclick = () => phase === 'play' ? reveal() : newRound();
 
 setInterval(() => {
   if (phase !== 'play' && phase !== 'reveal') return;
-  elapsed += .25;
-  const max = phase === 'play' ? DURATION : PAUSE_AFTER;
-  $('ring').style.background = `conic-gradient(${phase === 'play' ? '#0ac8b9' : '#c8aa6e'} ${elapsed/max*360}deg,#463714 0)`;
-  if (phase === 'play' && $('hints').checked) {
-    // au plus 70 % des lettres sont dévoilées
-    const n = Math.floor(elapsed / DURATION * order.length * .7);
-    if (n > shown.size) { order.slice(0, n).forEach(i => shown.add(i)); drawMask(); }
+  const m = media();
+  let max = PAUSE_AFTER, done = false;
+  if (phase === 'reveal') {
+    elapsed += .1; done = elapsed >= max;
+    if (m && m.over) pauseAudio(); // « Réécouter » respecte aussi « end »
+  } else {
+    max = DURATION;
+    if (!m) { waiting += .1; done = waiting >= DURATION; } // extrait illisible : on ne bloque pas
+    else {
+      waiting = 0;
+      if (m.length >= SHORT_CLIP) { // extrait long : joué une fois, puis réponse
+        max = m.length; elapsed = Math.max(0, m.pos - clip.start); done = m.over;
+      } else { // extrait court : répété pendant la manche
+        elapsed += .1; done = elapsed >= max;
+        if (m.over && !done) restartClip();
+      }
+    }
   }
-  if (phase === 'play') $('credits').textContent = max - elapsed <= AFTER_CLIP ? `Réponse dans ${Math.ceil(max - elapsed)} s` : '';
-  if (elapsed >= max) phase === 'play' ? reveal('Temps écoulé !') : newRound();
-}, 250);
+  const ratio = Math.min(1, elapsed / max);
+  $('ring').style.background = `conic-gradient(${phase === 'play' ? '#0ac8b9' : '#c8aa6e'} ${ratio*360}deg,#463714 0)`;
+  if (phase === 'play') {
+    const left = Math.ceil(max - elapsed);
+    $('credits').textContent = left > 0 && left <= 10 ? `Réponse dans ${left} s` : '';
+    const n = Math.floor(ratio * order.length * .7); // au plus 70 % des lettres
+    if ($('hints').checked && n > shown.size) { order.slice(0, n).forEach(i => shown.add(i)); drawMask(); }
+  }
+  if (done) phase === 'play' ? reveal('Temps écoulé !') : newRound();
+}, 100);
 
 function quit() { phase = 'idle'; stopAudio(); closeModal(); $('quit').classList.add('hidden'); show('home'); }
 function finish() {
